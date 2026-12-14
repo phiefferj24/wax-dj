@@ -4,10 +4,35 @@ from unittest.mock import Mock, patch
 
 from wax import _yt_dlp
 from wax.auth import ACCOUNT, SERVICE, save_verified_token
-from wax.setup_command import SOUNDCLOUD, browser_token
+from wax.cli import main
+from wax.setup_command import SIGN_IN_URL, SOUNDCLOUD, browser_token
 
 
 class SetupTests(unittest.TestCase):
+    def test_default_browser_setup_verifies_the_token_from_the_hidden_prompt(self):
+        with (
+            patch("wax.setup_command.sys.stdin.isatty", return_value=True),
+            patch("wax.setup_command.webbrowser.open") as open_browser,
+            patch("wax.setup_command.browser_token") as controlled_browser,
+            patch("wax.setup_command.getpass.getpass", return_value="session-token") as prompt,
+            patch("wax.setup_command.save_verified_token") as save,
+        ):
+            self.assertEqual(main(["setup", "--browser"]), 0)
+        open_browser.assert_called_once_with(SIGN_IN_URL)
+        controlled_browser.assert_not_called()
+        prompt.assert_called_once()
+        save.assert_called_once_with("session-token")
+
+    def test_default_browser_setup_requires_an_interactive_terminal(self):
+        with (
+            patch("wax.setup_command.sys.stdin.isatty", return_value=False),
+            patch("wax.setup_command.webbrowser.open") as open_browser,
+            patch("wax.setup_command.getpass.getpass") as prompt,
+        ):
+            self.assertEqual(main(["setup", "--browser"]), 1)
+        open_browser.assert_not_called()
+        prompt.assert_not_called()
+
     def test_setup_reads_the_soundcloud_cookie_in_a_fresh_context(self):
         context = Mock(pages=[Mock()])
         context.cookies.return_value = [

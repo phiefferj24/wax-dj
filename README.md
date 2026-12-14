@@ -4,12 +4,12 @@
 
 ## Install on macOS
 
-Install Wax `v0.1.0` with Homebrew and pipx.
+Install Wax `v0.1.1` with Homebrew and pipx.
 
 ```sh
 brew install pipx ffmpeg deno
 pipx ensurepath
-pipx install 'https://github.com/phiefferj24/wax-dj/archive/refs/tags/v0.1.0.zip'
+pipx install 'https://github.com/phiefferj24/wax-dj/archive/refs/tags/v0.1.1.zip'
 ```
 
 Open a new terminal and run `wax setup` to sign in to SoundCloud.
@@ -35,9 +35,18 @@ window. Wax installs Chromium if needed. It checks the SoundCloud session and
 saves the token in your system credential store, such as macOS Keychain or
 Windows Credential Locker. Use an unlocked Secret Service or KWallet on Linux.
 
-`wax setup --token` accepts an existing SoundCloud OAuth token in a hidden
-terminal prompt. Run setup again whenever your session expires. Wax uses guest
-access for public tracks if you skip setup.
+If Google shows “This browser or app may not be secure” in the Chromium window,
+run `wax setup --browser`. Wax opens SoundCloud in your regular browser and
+waits for you to paste your SoundCloud session token into a hidden prompt.
+
+1. Sign in to SoundCloud in your regular browser.
+2. On `soundcloud.com`, open your browser's developer tools. In Chrome, go to
+   **Application → Cookies → https://soundcloud.com**.
+3. Copy the value of `oauth_token` and paste it directly into the Wax prompt.
+
+`wax setup --token` accepts the same value if you already have it. Run setup
+again whenever your session expires. Wax uses guest access for public tracks
+if you skip setup.
 
 If you skip setup and want to use `wax 1001`, install its browser with
 `python -m playwright install chromium --no-shell` in the environment where
