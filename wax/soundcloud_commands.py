@@ -8,7 +8,7 @@ from yt_dlp import YoutubeDL
 from .auth import load_token, oauth_options
 from .catalog import Catalog, DownloadTrack
 from .preview import TrackPreview
-from .soundcloud import add_download_options, download_tracks, tracks_for_download
+from .soundcloud import add_download_options, download_tracks, existing_audio, tracks_for_download
 from .terminal import choose_artist, choose_tracks, console, show_tracks
 
 
@@ -58,6 +58,7 @@ def _download(args, tracks: list[DownloadTrack], preview: TrackPreview | None = 
         tracks, args.output_dir.expanduser().resolve(), args.format,
         youtube_fallback=preview.youtube_available if preview else not args.no_youtube_fallback,
         cached=preview.cached if preview else None, retries=preview.retries if preview else None,
+        force=args.force,
     )
 
 
@@ -92,15 +93,16 @@ def _select_and_download(args, title, tracks) -> int:
         show_tracks(title, tracks)
         return 0
     if args.all:
-        return _download(args, [DownloadTrack(track.url, track.title, track.artist, track.duration) for track in tracks])
+        return _download(args, [track.for_download() for track in tracks])
     with TemporaryDirectory(prefix="wax-preview-") as folder:
-        preview = TrackPreview(Path(folder), args.format, youtube_fallback=not args.no_youtube_fallback)
+        existing = {} if args.force else existing_audio(args.output_dir.expanduser().resolve(), args.format)
+        preview = TrackPreview(Path(folder), args.format, youtube_fallback=not args.no_youtube_fallback, existing=existing)
         chosen = choose_tracks(title, tracks, preview=preview)
         if not chosen:
             console.print("No tracks selected.")
             return 0
         preview.keep_selected({track.url for track in chosen})
-        return _download(args, [DownloadTrack(track.url, track.title, track.artist, track.duration) for track in chosen], preview)
+        return _download(args, [track.for_download() for track in chosen], preview)
 
 
 def run_search(args) -> int:

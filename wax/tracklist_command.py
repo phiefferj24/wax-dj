@@ -34,5 +34,6 @@ def run(args: argparse.Namespace) -> int:
         return int(bool(failures))
     result = download_tracks(
         tracks, args.output_dir.expanduser().resolve(), args.format, youtube_fallback=not args.no_youtube_fallback,
+        force=args.force,
     )
     return int(bool(result or failures))

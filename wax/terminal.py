@@ -12,7 +12,6 @@ from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 from rich.text import Text
 
-from .catalog import DownloadTrack
 from .rate_limit import duration, wait
 
 console = Console(stderr=True, markup=False, highlight=False)
@@ -63,7 +62,7 @@ def _picker(title, items, header=None, *, multiple, preview=None):
         def toggle_preview(event):
             # CheckboxList exposes checked values separately from its highlighted row.
             track = widget.values[widget._selected_index][0]
-            preview.toggle(event.app, DownloadTrack(track.url, track.title, track.artist, track.duration))
+            preview.toggle(event.app, track.for_download())
 
     def footer():
         if multiple:

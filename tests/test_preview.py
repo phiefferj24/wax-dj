@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from wax.catalog import DownloadTrack
 from wax.preview import TrackPreview, play_clip
-from wax.soundcloud import FULL_AUDIO_FORMAT, CachedAudio, download_tracks
+from wax.soundcloud import FINISHED_AUDIO_PREFIX, FULL_AUDIO_FORMAT, CachedAudio, download_tracks
 
 
 class PreviewTests(unittest.IsolatedAsyncioTestCase):
@@ -53,11 +53,14 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
                 entries = [{"id": youtube_id, "title": "Song", "channel": "Artist", "duration": 125}]
                 return subprocess.CompletedProcess(command, 0, json.dumps({"entries": entries}), "")
             transfer_urls.append(url)
+            folder = Path(command[command.index("--paths") + 1])
             if url == track.url:
+                (folder / "song.webp").touch()
                 return subprocess.CompletedProcess(command, 1, "", "ERROR: This video is DRM protected")
-            path = Path(command[command.index("--paths") + 1]) / "song.wav"
+            self.assertEqual(list(folder.iterdir()), [])
+            path = folder / "song.wav"
             path.write_bytes(b"full length cached audio")
-            return subprocess.CompletedProcess(command, 0, f"wax:cached:{json.dumps(str(path))}", "")
+            return subprocess.CompletedProcess(command, 0, f"{FINISHED_AUDIO_PREFIX}{json.dumps(str(path))}", "")
 
         with TemporaryDirectory() as temp:
             root = Path(temp) / "cache"
@@ -100,6 +103,24 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
                     await task
             self.assertFalse(preview.cached)
             self.assertFalse(list(root.iterdir()))
+
+    async def test_existing_audio_can_be_previewed_without_downloading(self):
+        track = DownloadTrack("https://api.soundcloud.com/tracks/70", "Song")
+        with TemporaryDirectory() as temp:
+            output = Path(temp)
+            file = output / "Song [70].mp3"
+            file.write_bytes(b"audio")
+            preview = TrackPreview(output, "mp3", youtube_fallback=True, existing={"70": file})
+            with (
+                patch("wax.preview.shutil.which", return_value="ffplay"),
+                patch("wax.preview._play_cached") as play,
+                patch.object(preview, "_prepare") as fetch,
+            ):
+                await preview._play(track, Mock())
+            play.assert_awaited_once_with("ffplay", file)
+            fetch.assert_not_called()
+            preview.keep_selected(set())
+            self.assertTrue(file.is_file())
 
     async def test_clip_uses_the_download_format_and_pipes_only_thirty_seconds(self):
         commands = {}

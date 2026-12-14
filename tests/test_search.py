@@ -36,7 +36,7 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(main(["search", "artist", "track", "-n", "2", "-f", "wav"]), 0)
         catalog.return_value.search_tracks.assert_called_once_with("artist track", 2)
         self.assertEqual(picker.call_args.args[1], tracks)
-        self.assertEqual(download.call_args.args[0], [DownloadTrack(tracks[1].url, tracks[1].title, "Artist", 220)])
+        self.assertEqual(download.call_args.args[0], [DownloadTrack(tracks[1].url, tracks[1].title, "Artist", 220, "1")])
         self.assertEqual(download.call_args.args[2], "wav")
 
     def test_soundcloud_link_still_goes_directly_to_download(self):
@@ -46,7 +46,8 @@ class SearchTests(unittest.TestCase):
             patch("wax.soundcloud_commands.choose_tracks") as picker,
             patch("wax.soundcloud_commands.download_tracks", return_value=0) as download,
         ):
-            self.assertEqual(main(["dl", track.url]), 0)
+            self.assertEqual(main(["dl", track.url, "--force"]), 0)
         lookup.assert_called_once_with(track.url)
         picker.assert_not_called()
         self.assertEqual(download.call_args.args[0], [track])
+        self.assertTrue(download.call_args.kwargs["force"])

@@ -13,9 +13,9 @@ from .soundcloud_urls import track_url
 TRACKLIST_HOST = "www.1001tracklists.com"
 TRACK_ROWS = ".tlpItem"
 MEDIA_CONTROLS = (
-    '.tlpItem .mediaRow .fa-soundcloud[onclick*="MediaViewer"], '
-    '.tlpItem .mediaRow a[href*="soundcloud.com"], '
-    '.tlpItem .mediaRow iframe[src*="soundcloud.com"]'
+    '.tlpItem .mediaRow [onclick*="MediaViewer"]:is(.fa-soundcloud, :has(.fa-soundcloud)), '
+    '.tlpItem .mediaRow a:is([href*="soundcloud.com"], [href*="snd.sc"]), '
+    '.tlpItem .mediaRow iframe:is([src*="soundcloud.com"], [data-src*="soundcloud.com"])'
 )
 MEDIA_PARAMETERS = re.compile(
     r"\b(idObject|idItem|idSource|idMediaType|viewSource|viewItem)\s*:\s*['\"]?(\d+)"
@@ -98,6 +98,50 @@ def get_media(page, params: dict[str, str]) -> list[str]:
     raise AssertionError("media lookup must return links or raise an error")
 
 
+def collect_media_controls(page) -> list[dict]:
+    # Visit the full tracklist because player controls can appear after their rows.
+    return page.evaluate(
+        """async ({ rowSelector, controlSelector }) => {
+            const controls = new Map();
+            const originalY = window.scrollY;
+            const firstRow = document.querySelector(rowSelector);
+            firstRow.scrollIntoView({ block: 'start', behavior: 'instant' });
+            let settled = 0;
+            const deadline = performance.now() + 60_000;
+            try {
+                while (settled < 5 && performance.now() < deadline) {
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                    const rows = Array.from(document.querySelectorAll(rowSelector));
+                    const order = new Map(rows.map((row, index) => [row, index]));
+                    const previousCount = controls.size;
+                    for (const element of document.querySelectorAll(controlSelector)) {
+                        const row = element.closest(rowSelector);
+                        const control = {
+                            index: order.get(row),
+                            onclick: element.getAttribute('onclick'),
+                            url: element.href || element.getAttribute('data-src') || element.src,
+                            title: row.querySelector('meta[itemprop="name"]')?.content,
+                            artist: row.querySelector('meta[itemprop="byArtist"]')?.content,
+                        };
+                        controls.set(JSON.stringify(control), control);
+                    }
+                    const bottom = rows.reduce((y, row) => Math.max(y, row.getBoundingClientRect().bottom), 0);
+                    const previousY = window.scrollY;
+                    if (bottom > window.innerHeight) {
+                        window.scrollBy({ top: Math.floor(window.innerHeight * 0.75), behavior: 'instant' });
+                    }
+                    const changed = window.scrollY !== previousY || controls.size !== previousCount;
+                    settled = changed ? 0 : settled + 1;
+                }
+                return [...controls.values()].sort((a, b) => a.index - b.index);
+            } finally {
+                window.scrollTo({ top: originalY, behavior: 'instant' });
+            }
+        }""",
+        {"rowSelector": TRACK_ROWS, "controlSelector": MEDIA_CONTROLS},
+    )
+
+
 def collect_tracks(url: str) -> tuple[list[DownloadTrack], list[str]]:
     with sync_playwright() as playwright:
         try:
@@ -114,17 +158,7 @@ def collect_tracks(url: str) -> tuple[list[DownloadTrack], list[str]]:
             if urlsplit(page.url).netloc != TRACKLIST_HOST:
                 raise RuntimeError("1001Tracklists redirected away from the tracklist site.")
             page.locator(TRACK_ROWS).first.wait_for(state="attached", timeout=90000)
-            controls = page.locator(MEDIA_CONTROLS).evaluate_all(
-                """elements => elements.map(element => {
-                    const row = element.closest('.tlpItem');
-                    return {
-                        onclick: element.getAttribute('onclick'),
-                        url: element.href || element.src,
-                        title: row?.querySelector('meta[itemprop="name"]')?.content,
-                        artist: row?.querySelector('meta[itemprop="byArtist"]')?.content,
-                    };
-                })"""
-            )
+            controls = collect_media_controls(page)
             tracks: dict[str, DownloadTrack] = {}
             failures = []
             seen_requests = set()

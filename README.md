@@ -4,15 +4,28 @@
 
 ## Install on macOS
 
-Install Wax `v0.1.1` with Homebrew and pipx.
+Install the latest stable Wax release with Homebrew and pipx.
 
 ```sh
 brew install pipx ffmpeg deno
 pipx ensurepath
-pipx install 'https://github.com/phiefferj24/wax-dj/archive/refs/tags/v0.1.1.zip'
+pipx install 'git+https://github.com/phiefferj24/wax-dj.git@stable'
 ```
 
 Open a new terminal and run `wax setup` to sign in to SoundCloud.
+
+## Update Wax
+
+Run `pipx upgrade wax-dj` to install the latest stable release. If you
+installed from a versioned archive such as `v0.1.1.zip`, switch to the stable
+branch once so pipx can find future releases.
+
+```sh
+pipx install --force 'git+https://github.com/phiefferj24/wax-dj.git@stable'
+```
+
+Wax stores your SoundCloud sign-in in your system credential store, so you
+can keep using it after the update.
 
 ## Install from source
 
@@ -93,8 +106,14 @@ Downloads default to MP3 in the current directory. Supported formats are MP3,
 WAV, FLAC, M4A (AAC), Opus, and Ogg Vorbis. `-o` / `--output-dir` chooses the
 folder and `-f` / `--format` chooses the format.
 
+Wax skips tracks that already exist in the output folder in the requested
+format, using the track ID in the filename. Skips use no download slots. Pass
+`--force` to replace a matching file after the new audio finishes downloading
+and converting. An older YouTube fallback may require a SoundCloud attempt to
+identify the matching video before Wax skips its download.
+
 Wax uses its bundled `yt-dlp` with your saved SoundCloud sign-in. It downloads
-full audio where available and preserves existing files.
+full audio where available.
 If SoundCloud can't provide the audio, Wax searches YouTube by title and artist.
 It prefers the artist's channel, checks the duration when available, and skips
 weak matches. YouTube downloads use the same output folder and audio format.
@@ -114,3 +133,9 @@ stay in the output folder if the run is interrupted or the rate limit persists.
 
 Define the new subcommand's parser and handler in its own module and register
 it in `wax/cli.py`. The SoundCloud download queue is shared in `wax/soundcloud.py`.
+
+## Publish a release
+
+Bump the package version in `pyproject.toml`, sign the release commit, and tag
+it as `vX.Y.Z`. Push the tag and advance the `stable` branch to that commit in
+the same push. Pipx installations follow `stable` when upgrading.

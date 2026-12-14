@@ -27,6 +27,9 @@ class Track:
     artist: str | None = None
     duration: float | None = None
 
+    def for_download(self) -> "DownloadTrack":
+        return DownloadTrack(self.url, self.title, self.artist, self.duration, self.id)
+
 
 @dataclass(frozen=True)
 class Artist:
@@ -43,6 +46,16 @@ class DownloadTrack:
     title: str | None = None
     artist: str | None = None
     duration: float | None = None
+    id: str | None = None
+
+    @property
+    def soundcloud_id(self) -> str | None:
+        if self.id and re.fullmatch(r"(?:soundcloud:tracks:)?[0-9]+", self.id):
+            return self.id.rsplit(":", 1)[-1]
+        parsed = urlsplit(self.url)
+        if parsed.hostname in API_HOSTS and (match := re.fullmatch(r"/tracks/([0-9]+)", parsed.path)):
+            return match[1]
+        return None
 
 
 def normalized(value: str) -> str:
@@ -59,7 +72,9 @@ def download_metadata(url: str, item: dict) -> DownloadTrack:
     credit = (item.get("publisher_metadata") or {}).get("artist")
     artist = credit or (item.get("user") or {}).get("username")
     duration = _number(item.get("duration"))
-    return DownloadTrack(url, item.get("title"), artist, duration / 1000 if duration else None)
+    track_id = item.get("id") or item.get("urn")
+    return DownloadTrack(url, item.get("title"), artist, duration / 1000 if duration else None,
+                         str(track_id) if track_id else None)
 
 
 def _track(item: dict) -> Track | None:
