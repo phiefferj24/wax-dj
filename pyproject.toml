@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wax-dj"
+version = "0.1.0"
+description = "Command-line tools for finding and downloading DJ tracks"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "keyring>=25.6",
+    "playwright>=1.49",
+    "prompt-toolkit>=3.0.50",
+    "rich>=13.7",
+    "yt-dlp[curl-cffi,default]>=2026.10.21",
+]
+
+[project.scripts]
+wax = "wax.cli:main"
+1001dl = "wax.cli:tracklist_main"
+
+[tool.setuptools.packages.find]
+include = ["wax*"]

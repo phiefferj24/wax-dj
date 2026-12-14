@@ -1,0 +1,11 @@
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+*.wvd
+__pycache__/
+*.egg-info/
+.venv/
+build/
+dist/
