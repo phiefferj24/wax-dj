@@ -28,7 +28,7 @@ class Track:
     duration: float | None = None
 
     def for_download(self) -> "DownloadTrack":
-        return DownloadTrack(self.url, self.title, self.artist, self.duration, self.id)
+        return DownloadTrack(self.url, self.title, self.artist, self.duration, self.id, self.genre)
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,7 @@ class DownloadTrack:
     artist: str | None = None
     duration: float | None = None
     id: str | None = None
+    genre: str | None = None
 
     @property
     def soundcloud_id(self) -> str | None:
@@ -74,7 +75,7 @@ def download_metadata(url: str, item: dict) -> DownloadTrack:
     duration = _number(item.get("duration"))
     track_id = item.get("id") or item.get("urn")
     return DownloadTrack(url, item.get("title"), artist, duration / 1000 if duration else None,
-                         str(track_id) if track_id else None)
+                         str(track_id) if track_id else None, item.get("genre"))
 
 
 def _track(item: dict) -> Track | None:
@@ -224,7 +225,9 @@ class Catalog:
             if stripped == base:
                 break
             base = stripped
-        core = normalized(re.split(r"\s+[-–—]\s+", base, maxsplit=1)[-1])
+        parts = re.split(r"\s+[-–—]\s+", base, maxsplit=1)
+        artist = normalized(parts[0]) if len(parts) == 2 else ""
+        core = normalized(parts[-1])
         if not core:
             raise RuntimeError("Provide a song title to search.")
         if uploader and normalized(uploader) not in normalized(base):
@@ -236,10 +239,13 @@ class Catalog:
             payload = self._request("search/tracks", {"q": f"{base} {version}", "limit": search_limit})
             for item in payload.get("collection", []):
                 track = _track(item)
-                if (
-                    track and track.id != source_id
-                    and f" {core} " in f" {normalized(track.title)} "
-                    and EDIT_WORDS.search(track.title)
-                ):
-                    results.append(track)
+                if not track or track.id == source_id or not EDIT_WORDS.search(track.title):
+                    continue
+                if f" {core} " not in f" {normalized(track.title)} ":
+                    continue
+                parts = re.split(r"\s+[-–—]\s+", track.title, maxsplit=1)
+                if (artist and len(parts) == 2 and f" {core} " in f" {normalized(parts[1])} "
+                        and f" {artist} " not in f" {normalized(parts[0])} "):
+                    continue
+                results.append(track)
         return title, _popularity(results, count)

@@ -117,6 +117,7 @@ full audio where available.
 If SoundCloud can't provide the audio, Wax searches YouTube by title and artist.
 It prefers the artist's channel, checks the duration when available, and skips
 weak matches. YouTube downloads use the same output folder and audio format.
+Wax tries up to three qualified videos when a match is unavailable.
 Pass `--no-youtube-fallback` to use SoundCloud exclusively. Install Deno on your
 `PATH` for YouTube formats that require a JavaScript runtime.
 The progress display shows the queue count, the active transfer and conversion,
@@ -128,6 +129,111 @@ reports a SoundCloud 429, `wax` pauses the queue and
 retries. It uses retry timing when `yt-dlp` reports it, or waits 10 minutes for
 the first retry and doubles the fallback for the next two. Completed files
 stay in the output folder if the run is interrupted or the rate limit persists.
+
+## Rekordbox
+
+Install the extra with Python 3.11 or newer. For a source checkout, run
+`python -m pip install -e '.[rekordbox]'` inside its virtual environment. For
+a pipx installation, run `pipx inject wax-dj 'pyrekordbox>=0.5,<0.6'`.
+
+Quit Rekordbox before importing. `--rekordbox` writes completed tracks into
+`~/Rekordbox Library` and imports them into the local Rekordbox 6 or 7 collection.
+Use `--library-dir` or set `WAX_REKORDBOX_LIBRARY` to change the permanent folder.
+Wax also saves an independent copy in the ordinary output directory. Pass
+`--library-only` to save new audio exclusively in the permanent folder. Wax
+still checks `-o` (the current directory by default) for reusable audio.
+Use `--rb-db` to select an alternate `master.db`.
+
+```sh
+wax 1001 'https://1001.tl/SET_ID' --rekordbox --library-only \
+  --rb-playlist 'Downloaded Sets/{set_artist}/{set}' \
+  --rb-playlist 'Artists/{artist}' --rb-playlist 'Genres/{genre}'
+
+wax edits 'Artist - Original Song' --rekordbox --library-only \
+  --rb-playlist 'Edits/{base_track}' --rb-tag 'Remix of {base_track}'
+
+wax dl 'SOUNDCLOUD_TRACK_URL' --rekordbox --library-only \
+  --rb-playlist 'Genres/{genre}' --rb-genre 'Tech House' \
+  --rb-remix-of 'Artist - Original Song'
+```
+
+`--rb-playlist` and `--rb-tag` are repeatable and can be used independently.
+Playlist paths use `/` to separate folders. `{set}` and `{set_artist}` come
+from the tracklist title, or you can set them with `--rb-set` and
+`--rb-set-artist`. `{base_track}` comes from `wax edits` or `--rb-remix-of`.
+By default, Wax groups tracks by their existing Rekordbox genre, then the
+file's genre tag, then SoundCloud metadata. `--rb-genre` overrides those for
+the batch. `--rb-genre-source rekordbox` uses only your existing library genres.
+Tracks with no recognized genre group under `Unknown Genre`.
+
+Add `--reuse-dir ~/Music/Crate` to check another folder and its subfolders.
+Wax looks for the requested format, first by track ID in the filename and
+then by matching title, artist, and duration. Audio copied from a match
+goes straight to import, including the requested playlists and My Tags.
+
+The tags appear in Rekordbox's native My Tag panel and filter. Use
+`--rb-tag 'Category/Label'` to choose an existing category. With just a label,
+Wax uses `Situation`. `--rb-remix-of` adds a My Tag there to group edits of
+the same song. Use `--rb-tag-category` if you prefer a different default
+category or renamed `Situation` in Rekordbox.
+Wax checks My Tag categories before downloading. For a genre My Tag, add
+`--rb-tag 'Genre/{genre}'` if your library has a category named `Genre`.
+Wax reuses existing collection entries it can identify by path or track ID.
+It can also match exact title, artist, and near-identical duration. It adds
+playlist memberships and labels to those entries. When the same track ID is
+registered several times, Wax prefers an identical audio file, then an
+available copy with more cues, a path in the permanent folder, or more
+playlist memberships. If several entries only match by title, artist, and
+duration, Wax uses the archived audio unless an existing file is identical.
+New entries point to their permanent audio files. Previously imported entries
+retain their original paths and analysis. Run track analysis in Rekordbox for
+new tracks. Rekordbox imports support MP3, WAV, FLAC, and M4A.
+
+Wax backs up `master.db` and its playlist XML under `.wax-rekordbox-backups`
+inside the permanent audio folder and reports the total snapshot size. After
+confirming your library opens and the latest import is correct, you can remove
+older snapshot folders you no longer need. Keep the backup listed in any
+unresolved recovery error.
+
+If a Wax import stops during the playlist update, leave Rekordbox closed and
+rerun the command. Wax reuses saved audio and can finish publishing the staged
+playlist file when it verifies the database matches. If Wax reports that
+recovery needs attention, keep the named recovery record and backup together.
+
+### Audio analysis with Essentia
+
+On Apple silicon macOS 15 or later, install the TensorFlow-enabled Essentia
+wheel in a separate Python 3.14 environment:
+
+```sh
+python3.14 -m venv "${XDG_CACHE_HOME:-$HOME/.cache}/wax/essentia-venv"
+"${XDG_CACHE_HOME:-$HOME/.cache}/wax/essentia-venv/bin/python" -m pip install 'essentia-tensorflow==2.1b6.dev1438' 'tqdm>=4.66'
+```
+
+Set `WAX_ESSENTIA_PYTHON` to the executable in a different environment with
+Essentia and tqdm installed if needed. The terminal progress bar advances
+after each track. Wax downloads the [Essentia models](https://essentia.upf.edu/models.html)
+into its cache on first use. Inference runs locally. The model weights are
+licensed for non-commercial use. See the
+[Essentia licensing page](https://essentia.upf.edu/licensing_information.html).
+
+```sh
+wax 1001 'https://1001.tl/SET_ID' --rekordbox --library-only \
+  --rb-genre-source audio --rb-energy-stars \
+  --rb-playlist 'Genres/{genre}'
+```
+
+`--rb-genre-source audio` maps Essentia's Discogs style scores to broad
+genres and updates the Rekordbox genre when the model has a clear result.
+Uncertain predictions keep any existing genre. `--rb-genre` still takes
+priority for grouping. `--rb-energy-stars` converts the DEAM model's
+estimated arousal to one through five Rekordbox stars. It fills unrated
+tracks, including reused local files. Pass `--rb-overwrite-ratings` to
+replace existing ratings with estimated energy.
+
+Wax caches successful analysis by audio content and model version. Repeated
+imports with the same analysis options can reuse the result after a file is
+moved. Changed audio is analyzed again.
 
 ## Add a command
 

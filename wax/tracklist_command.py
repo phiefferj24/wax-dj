@@ -1,13 +1,14 @@
 import argparse
+import re
 import sys
 
-from .soundcloud import add_download_options, download_tracks
+from .soundcloud_commands import add_output_options, download_selection
 
 
 def register(subparsers) -> None:
     parser = subparsers.add_parser("1001", help="Download SoundCloud tracks linked in a 1001Tracklists set")
     parser.add_argument("link", help="1001Tracklists set URL")
-    add_download_options(parser)
+    add_output_options(parser)
     parser.add_argument("--links-only", action="store_true", help="print the attached SoundCloud URLs")
     parser.set_defaults(run=run)
 
@@ -21,7 +22,7 @@ def run(args: argparse.Namespace) -> int:
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
     print("Reading 1001Tracklists. Complete verification in Chromium if prompted.", file=sys.stderr, flush=True)
-    tracks, failures = collect_tracks(url)
+    tracks, failures, title = collect_tracks(url)
     for failure in failures:
         print(f"Warning: {failure}.", file=sys.stderr)
     if not tracks:
@@ -32,8 +33,6 @@ def run(args: argparse.Namespace) -> int:
     if args.links_only:
         print(*(track.url for track in tracks), sep="\n")
         return int(bool(failures))
-    result = download_tracks(
-        tracks, args.output_dir.expanduser().resolve(), args.format, youtube_fallback=not args.no_youtube_fallback,
-        force=args.force,
-    )
+    artists = re.split(r"\s+(?:@|at)\s+", title, maxsplit=1, flags=re.IGNORECASE)
+    result = download_selection(args, tracks, set_name=title or None, set_artist=artists[0] if len(artists) > 1 else None)
     return int(bool(result or failures))

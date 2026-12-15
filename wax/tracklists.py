@@ -142,7 +142,7 @@ def collect_media_controls(page) -> list[dict]:
     )
 
 
-def collect_tracks(url: str) -> tuple[list[DownloadTrack], list[str]]:
+def collect_tracks(url: str) -> tuple[list[DownloadTrack], list[str], str]:
     with sync_playwright() as playwright:
         try:
             browser = playwright.chromium.launch(headless=False)
@@ -158,10 +158,13 @@ def collect_tracks(url: str) -> tuple[list[DownloadTrack], list[str]]:
             if urlsplit(page.url).netloc != TRACKLIST_HOST:
                 raise RuntimeError("1001Tracklists redirected away from the tracklist site.")
             page.locator(TRACK_ROWS).first.wait_for(state="attached", timeout=90000)
+            set_name = page.evaluate("document.querySelector('meta[property=\"og:title\"]')?.content || document.title")
+            set_name = re.sub(r"\s*(?:\||-|–)\s*1001Tracklists\s*$", "", set_name, flags=re.I).strip()
             controls = collect_media_controls(page)
             tracks: dict[str, DownloadTrack] = {}
             failures = []
             seen_requests = set()
+            players_blocked = False
             for control in controls:
                 title = control.get("title")
                 artist = control.get("artist")
@@ -169,7 +172,7 @@ def collect_tracks(url: str) -> tuple[list[DownloadTrack], list[str]]:
                     direct_url = track_url(control["url"])
                     if direct_url:
                         tracks.setdefault(direct_url, DownloadTrack(direct_url, title, artist))
-                if not control.get("onclick"):
+                if players_blocked or not control.get("onclick"):
                     continue
                 params = dict(MEDIA_PARAMETERS.findall(control["onclick"]))
                 if not {"idObject", "idItem"} <= params.keys():
@@ -184,10 +187,10 @@ def collect_tracks(url: str) -> tuple[list[DownloadTrack], list[str]]:
                         tracks.setdefault(media_url, DownloadTrack(media_url, title, artist))
                 except MediaLookupBlocked as exc:
                     failures.append(f"{exc}. Remaining players were skipped")
-                    break
+                    players_blocked = True
                 except (ValueError, RuntimeError, BrowserError):
                     failures.append(f"could not read the SoundCloud player for track {params['idItem']}")
-            return list(tracks.values()), failures
+            return list(tracks.values()), failures, set_name
         except BrowserTimeout as exc:
             raise RuntimeError(
                 "1001Tracklists did not load any track rows. Open the set in a browser to check it. "

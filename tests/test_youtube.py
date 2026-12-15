@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 from wax.catalog import DownloadTrack
 from wax.rate_limit import RateLimited
 from wax.soundcloud import FINISHED_AUDIO_PREFIX, DownloadFailure, download_tracks
-from wax.youtube import YouTubeMatch, _best_match
+from wax.youtube import YouTubeMatch, _ranked_matches
 
 
 class YouTubeTests(unittest.TestCase):
@@ -22,22 +22,22 @@ class YouTubeTests(unittest.TestCase):
              "channel": "jigitz", "duration": 125},
             {"id": "ddddddddddd", "title": "tell you straight", "channel": "jigitz", "duration": 360},
         ]
-        match = _best_match(self.track, entries)
+        match = _ranked_matches(self.track, entries)[0]
         self.assertEqual(match.url, "https://www.youtube.com/watch?v=ccccccccccc")
-        self.assertIsNone(_best_match(self.track, [entries[0], entries[3]]))
+        self.assertEqual(_ranked_matches(self.track, [entries[0], entries[3]]), [])
 
     def test_requested_remix_does_not_fall_back_to_the_original(self):
         remix = DownloadTrack(self.track.url, "tell you straight (Badger's version) [Free Download]", "jigitz", 157)
         entries = [{"id": "aaaaaaaaaaa", "title": "tell you straight", "channel": "jigitz", "duration": 157}]
-        self.assertIsNone(_best_match(remix, entries))
+        self.assertEqual(_ranked_matches(remix, entries), [])
         entries.append({"id": "bbbbbbbbbbb", "title": "jigitz - tell you straight (Badger's version)",
                         "channel": "jigitz", "duration": 158})
-        self.assertEqual(_best_match(remix, entries).url, "https://www.youtube.com/watch?v=bbbbbbbbbbb")
+        self.assertEqual(_ranked_matches(remix, entries)[0].url, "https://www.youtube.com/watch?v=bbbbbbbbbbb")
 
     def test_title_credit_works_when_soundcloud_uploader_is_the_label(self):
         track = DownloadTrack(self.track.url, "jigitz - tell you straight", "R&R Digital", 125)
         entries = [{"id": "aaaaaaaaaaa", "title": "tell you straight", "channel": "jigitz - Topic", "duration": 125}]
-        self.assertEqual(_best_match(track, entries).url, "https://www.youtube.com/watch?v=aaaaaaaaaaa")
+        self.assertEqual(_ranked_matches(track, entries)[0].url, "https://www.youtube.com/watch?v=aaaaaaaaaaa")
 
     def test_youtube_fallback_only_publishes_audio_after_success(self):
         match = YouTubeMatch("https://www.youtube.com/watch?v=aaaaaaaaaaa", "tell you straight")
@@ -77,7 +77,7 @@ class YouTubeTests(unittest.TestCase):
                 with (
                     patch("wax.soundcloud.require_ffmpeg"),
                     patch("wax.soundcloud.subprocess.Popen", side_effect=run),
-                    patch("wax.soundcloud.youtube.find_match", return_value=match) as search,
+                    patch("wax.soundcloud.youtube.find_matches", return_value=[match]) as search,
                     patch("wax.soundcloud.console.print"),
                     patch("builtins.print"),
                 ):
@@ -98,7 +98,7 @@ class YouTubeTests(unittest.TestCase):
             TemporaryDirectory() as temp,
             patch("wax.soundcloud.require_ffmpeg"),
             patch("wax.soundcloud._download_one", return_value=DownloadFailure("unavailable")) as download,
-            patch("wax.soundcloud.youtube.find_match", return_value=match),
+            patch("wax.soundcloud.youtube.find_matches", return_value=[match]),
             patch("wax.soundcloud.console.print"),
             patch("builtins.print"),
         ):
@@ -113,9 +113,26 @@ class YouTubeTests(unittest.TestCase):
             TemporaryDirectory() as temp,
             patch("wax.soundcloud.shutil.which", return_value="ffmpeg"),
             patch("wax.soundcloud.SoundCloudRetries.run", side_effect=RateLimited(None)),
-            patch("wax.soundcloud.youtube.find_match") as search,
+            patch("wax.soundcloud.youtube.find_matches") as search,
             patch("wax.soundcloud.console.print"),
         ):
             with self.assertRaisesRegex(RuntimeError, "SoundCloud kept rate-limiting"):
                 download_tracks([self.track], Path(temp), "mp3")
             search.assert_not_called()
+
+    def test_unavailable_youtube_video_tries_next_match_but_local_failure_stops(self):
+        matches = [YouTubeMatch(f"https://www.youtube.com/watch?v={key * 11}", "Song") for key in "ab"]
+        for failure, expected_calls in ((DownloadFailure("HTTP 403"), 3), (DownloadFailure("disk full", local=True), 2)):
+            with self.subTest(failure=failure), TemporaryDirectory() as temp:
+                output = Path(temp)
+                with (
+                    patch("wax.soundcloud.require_ffmpeg"),
+                    patch("wax.soundcloud.youtube.find_matches", return_value=matches),
+                    patch("wax.soundcloud._download_one", side_effect=[DownloadFailure("unavailable"), failure,
+                                                                        output / "Song [70].mp3"]) as download,
+                    patch("wax.soundcloud.console.print"), patch("builtins.print"),
+                ):
+                    self.assertEqual(download_tracks([self.track], output, "mp3"), int(failure.local))
+                self.assertEqual(download.call_count, expected_calls)
+                if not failure.local:
+                    self.assertEqual(download.call_args.args[0], matches[1].url)

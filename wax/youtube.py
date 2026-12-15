@@ -8,6 +8,7 @@ from .catalog import DownloadTrack, normalized
 from .rate_limit import RATE_LIMIT, RateLimited, retry_delay
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+MAX_VIDEO_ATTEMPTS = 3
 PRESENTATION = (
     r"(?:official\s+)?(?:music video|lyric video|audio|video|visuali[sz]er|lyrics?)|hd|4k|original mix|free download"
 )
@@ -52,14 +53,13 @@ def _artist(track: DownloadTrack) -> str:
     return normalized(track.artist or "")
 
 
-def _best_match(track: DownloadTrack, entries: list[dict]) -> YouTubeMatch | None:
+def _ranked_matches(track: DownloadTrack, entries: list[dict]) -> list[YouTubeMatch]:
     artist = _artist(track)
     target = _title_key(track.title or "", artist)
     if not target:
-        return None
+        return []
 
-    best = None
-    best_rank = None
+    ranked = []
     for entry in entries:
         video_id = entry.get("id") or ""
         candidate = entry.get("title") or ""
@@ -97,10 +97,9 @@ def _best_match(track: DownloadTrack, entries: list[dict]) -> YouTubeMatch | Non
             continue
 
         rank = (official_channel, exact, known_duration, -difference, bool(entry.get("channel_is_verified")))
-        if best_rank is None or rank > best_rank:
-            best_rank = rank
-            best = YouTubeMatch(f"https://www.youtube.com/watch?v={video_id}", candidate)
-    return best
+        ranked.append((rank, YouTubeMatch(f"https://www.youtube.com/watch?v={video_id}", candidate)))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [match for _, match in ranked]
 
 
 def search_commands(track: DownloadTrack):
@@ -119,7 +118,7 @@ def search_commands(track: DownloadTrack):
         ]
 
 
-def search_result(track: DownloadTrack, result: subprocess.CompletedProcess[str]) -> YouTubeMatch | None:
+def search_results(track: DownloadTrack, result: subprocess.CompletedProcess[str]) -> list[YouTubeMatch]:
     if RATE_LIMIT.search(result.stderr):
         raise RateLimited(retry_delay(result.stderr))
     if result.returncode:
@@ -131,16 +130,18 @@ def search_result(track: DownloadTrack, result: subprocess.CompletedProcess[str]
     if not isinstance(payload, dict):
         raise RuntimeError("YouTube returned unexpected search results")
     entries = [entry for entry in (payload.get("entries") or []) if isinstance(entry, dict)]
-    return _best_match(track, entries)
+    return _ranked_matches(track, entries)
 
 
-def find_match(track: DownloadTrack) -> YouTubeMatch | None:
+def find_matches(track: DownloadTrack):
+    seen = set()
     for command in search_commands(track):
         try:
             result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                     text=True, errors="replace", timeout=35)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("YouTube search failed") from exc
-        if match := search_result(track, result):
-            return match
-    return None
+        for match in search_results(track, result):
+            if match.url not in seen:
+                seen.add(match.url)
+                yield match

@@ -13,11 +13,67 @@ from prompt_toolkit.output import DummyOutput
 
 from wax.catalog import DownloadTrack, Track
 from wax.rate_limit import DownloadBudget, RateLimited, SoundCloudRetries
-from wax.soundcloud import DownloadFailure, audio_failure_reason, download_tracks, tracks_for_download
+from wax.soundcloud import CachedAudio, DownloadFailure, audio_failure_reason, download_tracks, existing_audio, tracks_for_download
 from wax.terminal import choose_tracks
+from wax.tracklists import MediaLookupBlocked, collect_tracks
 
 
 class SoundCloudTests(unittest.TestCase):
+    def test_blocked_player_does_not_hide_later_direct_links(self):
+        url = "https://www.1001tracklists.com/tracklist/abc/set.html"
+        direct = "https://soundcloud.com/artist/song"
+        with (
+            patch("wax.tracklists.sync_playwright") as playwright,
+            patch("wax.tracklists.collect_media_controls", return_value=[
+                {"onclick": "MediaViewer({idObject:1,idItem:11})"},
+                {"onclick": "MediaViewer({idObject:2,idItem:22})"},
+                {"url": direct},
+            ]),
+            patch("wax.tracklists.get_media", side_effect=MediaLookupBlocked("HTTP 403")) as media,
+        ):
+            page = playwright.return_value.__enter__.return_value.chromium.launch.return_value.new_page.return_value
+            page.url, page.goto.return_value.status, page.evaluate.return_value = url, 200, "Set"
+            tracks, warnings, _ = collect_tracks(url)
+        self.assertEqual(tracks, [DownloadTrack(direct)])
+        self.assertEqual(len(warnings), 1)
+        media.assert_called_once()
+
+    def test_copy_on_a_drive_without_hard_links_publishes_only_complete_audio(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "cache.mp3"
+            source.write_bytes(b"abc")
+            destination = root / "Song [70].mp3"
+            destination.touch()
+
+            def inspect_copy(_source, staged):
+                staged.write_bytes(b"a")
+                self.assertEqual(existing_audio(root, "mp3"), {})
+                staged.write_bytes(source.read_bytes())
+
+            with patch("wax.soundcloud.os.link", side_effect=OSError), patch("wax.soundcloud.shutil.copy2", side_effect=inspect_copy):
+                self.assertEqual(CachedAudio(source).save(root, destination=destination), destination)
+            self.assertEqual(existing_audio(root, "mp3"), {"70": destination})
+            self.assertEqual(destination.read_bytes(), b"abc")
+
+    def test_permalink_and_api_url_share_the_first_successful_download(self):
+        permalink = DownloadTrack("https://soundcloud.com/artist/song")
+        api = DownloadTrack("https://api.soundcloud.com/tracks/70")
+        for tracks in ([permalink, api], [api, permalink]):
+            with self.subTest(tracks=tracks), TemporaryDirectory() as temp:
+                output = Path(temp)
+                ready = {}
+                with (
+                    patch("wax.soundcloud.require_ffmpeg"),
+                    patch("wax.soundcloud.lookup_track", return_value=replace(permalink, id="70")),
+                    patch("wax.soundcloud._download_one", return_value=output / "Song [70].mp3") as transfer,
+                    patch("builtins.print") as summary,
+                ):
+                    self.assertEqual(download_tracks(tracks, output, "mp3", ready=ready), 0)
+                transfer.assert_called_once()
+                self.assertEqual({track.soundcloud_id for track, _ in ready.values()}, {"70"})
+                self.assertIn("1 of 1 tracks ready", summary.call_args.args[0])
+
     def test_drm_failure_remains_distinct_from_an_invalid_token(self):
         protected = "ERROR: [soundcloud] 42: This video is DRM protected"
         expired = "WARNING: [soundcloud] Provided authorization token is invalid. Continuing as guest"
@@ -135,7 +191,7 @@ class SoundCloudTests(unittest.TestCase):
             TemporaryDirectory() as temp,
             patch("wax.soundcloud.require_ffmpeg") as ffmpeg,
             patch("wax.soundcloud._download_one") as download,
-            patch("wax.soundcloud._lookup_title", return_value=replace(permalink, id="71")) as lookup,
+            patch("wax.soundcloud.lookup_track", return_value=replace(permalink, id="71")) as lookup,
             patch("builtins.print") as summary,
         ):
             output = Path(temp)
@@ -190,4 +246,4 @@ class SoundCloudTests(unittest.TestCase):
             ):
                 keys.send_text(" \x1b[Bp\x1b[B \r")
                 self.assertEqual(choose_tracks("Edits", tracks, preview=preview), [tracks[0], tracks[2]])
-        self.assertEqual(preview.toggle.call_args.args[1], DownloadTrack(tracks[1].url, tracks[1].title, id="1"))
+        self.assertEqual(preview.toggle.call_args.args[1], DownloadTrack(tracks[1].url, tracks[1].title, id="1", genre="House"))

@@ -1,5 +1,4 @@
 import shutil
-import sys
 import time
 
 from prompt_toolkit.application import Application
@@ -39,8 +38,6 @@ def _likes(track) -> str:
 
 
 def _picker(title, items, header=None, *, multiple, preview=None):
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise RuntimeError("Open an interactive terminal for the picker, or pass --list or --all.")
     widget = (
         CheckboxList(items, select_character="✓") if multiple
         else RadioList(items, select_on_focus=True, show_cursor=False)

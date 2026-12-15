@@ -7,10 +7,12 @@ import subprocess
 import sys
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from filelock import FileLock, Timeout
 from yt_dlp import YoutubeDL
 
 from . import youtube
@@ -26,11 +28,13 @@ from .rate_limit import (
     retry_delay,
 )
 from .soundcloud_urls import resolve_share_url, resource_kind, soundcloud_url, track_url
+from .storage import cache_root
 from .terminal import DownloadProgress, console
 
 AUDIO_FORMATS = ("mp3", "wav", "flac", "m4a", "opus", "ogg", "vorbis")
 FULL_AUDIO_FORMAT = "best*[format_id!*=preview]"
 FINISHED_AUDIO_PREFIX = "wax:audio:"
+AUDIO_ID = re.compile(r" \[([a-zA-Z0-9_-]+)\]$")
 NO_INTERNAL_RETRIES = [
     "--retries", "0", "--extractor-retries", "0", "--fragment-retries", "0",
     "--socket-timeout", "30",
@@ -43,44 +47,54 @@ class DownloadFailure:
     title: str | None = None
     local: bool = False
 
+    @property
+    def video_unavailable(self) -> bool:
+        return not self.local and self.reason in {
+            "HTTP 403", "HTTP 404", "HTTP 410", "video unavailable", "no full-length audio available",
+        }
+
 
 @dataclass(frozen=True)
 class CachedAudio:
     path: Path
     from_youtube: bool = False
 
-    def save(self, output_dir: Path, *, destination: Path | None = None, force: bool = False) -> None:
+    def save(
+        self, output_dir: Path, *, destination: Path | None = None, force: bool = False, independent: bool = False,
+    ) -> Path:
         destination = destination or output_dir / self.path.name
-        if force:
-            with TemporaryDirectory(prefix=".wax-save-", dir=output_dir) as temp:
-                replacement = Path(temp) / self.path.name
-                shutil.copyfile(self.path, replacement)
-                replacement.replace(destination)
-            return
-        try:
-            os.link(self.path, destination)
-            return
-        except FileExistsError:
-            if destination.is_file():
-                return
-            raise
-        except OSError:
-            pass
+        if not force and has_audio(destination):
+            return destination
+        with TemporaryDirectory(prefix=".wax-save-", dir=destination.parent) as temp:
+            staged = Path(temp) / destination.name
+            if independent:
+                shutil.copy2(self.path, staged)
+            else:
+                try:
+                    os.link(self.path, staged)
+                except OSError:
+                    shutil.copy2(self.path, staged)
+            return _publish_audio(staged, destination, force=force)
 
-        # USB drives and separate volumes can require a copy. Keep no-overwrite semantics.
-        with self.path.open("rb") as source:
-            try:
-                output = destination.open("xb")
-            except FileExistsError:
-                if destination.is_file():
-                    return
-                raise
-            try:
-                with output:
-                    shutil.copyfileobj(source, output)
-            except BaseException:
-                destination.unlink(missing_ok=True)
-                raise
+
+def has_audio(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def _publish_audio(staged: Path, destination: Path, *, force: bool) -> Path:
+    if not has_audio(staged):
+        raise OSError("Audio file is empty")
+    try:
+        # Copying happens off the final path. The lock only covers publication.
+        with FileLock(str(cache_root() / "audio-publication.lock"), timeout=15):
+            if force or not has_audio(destination):
+                staged.replace(destination)
+    except Timeout as exc:
+        raise OSError("Could not lock audio publication") from exc
+    return destination
 
 
 def add_download_options(parser) -> None:
@@ -148,6 +162,7 @@ def playlist_tracks(url: str) -> tuple[list[DownloadTrack], int]:
         if link:
             tracks.setdefault(link, DownloadTrack(
                 link, entry.get("title"), entry.get("artist") or entry.get("uploader"), id=track_id,
+                genre=entry.get("genre"),
             ))
         else:
             skipped += 1
@@ -185,7 +200,10 @@ def audio_failure_reason(output: str) -> str | None:
 def download_failure(output: str, title: str | None = None) -> DownloadFailure:
     if re.search(r"postprocessing:|no space left on device|unable to open for writing|permission denied", output, re.I):
         return DownloadFailure("could not write or convert the audio", title, local=True)
-    return DownloadFailure(audio_failure_reason(output) or "yt-dlp could not finish this track", title)
+    reason = audio_failure_reason(output)
+    if reason is None and re.search(r"video unavailable|private video|video has been removed", output, re.I):
+        reason = "video unavailable"
+    return DownloadFailure(reason or "yt-dlp could not finish this track", title)
 
 
 def _transfer_audio(
@@ -246,8 +264,11 @@ def _transfer_audio(
     return download_failure(output, extracted_title)
 
 
-def _lookup_title(track: DownloadTrack, *, require_id: bool = False) -> DownloadTrack:
-    if track.title and track.artist and (track.soundcloud_id or not require_id):
+def lookup_track(
+    track: DownloadTrack, *, require_id: bool = False, require_duration: bool = False,
+) -> DownloadTrack:
+    if (track.title and track.artist and (track.soundcloud_id or not require_id)
+            and (track.duration or not require_duration)):
         return track
     try:
         options = {"quiet": True, "no_warnings": True, "socket_timeout": 15, **oauth_options(load_token())}
@@ -257,6 +278,7 @@ def _lookup_title(track: DownloadTrack, *, require_id: bool = False) -> Download
             return replace(
                 track, title=metadata.title or track.title, artist=metadata.artist or track.artist,
                 duration=metadata.duration or track.duration, id=metadata.id or track.id,
+                genre=metadata.genre or track.genre,
             )
     except RuntimeError:
         # Removed tracks can still have a useful title and artist in their permalink.
@@ -284,8 +306,8 @@ def existing_audio(directory: Path, audio_format: str) -> dict[str, Path]:
     suffix = _audio_suffix(audio_format)
     files = {}
     for path in sorted(directory.iterdir()):
-        if path.suffix.lower() == suffix and (match := re.search(r" \[([a-zA-Z0-9_-]+)\]$", path.stem)):
-            if path.is_file():
+        if path.suffix.lower() == suffix and (match := AUDIO_ID.search(path.stem)):
+            if has_audio(path):
                 files.setdefault(match[1], path)
     return files
 
@@ -337,7 +359,7 @@ def _download_one(
     url: str, output_dir: Path, audio_format: str, display: DownloadProgress,
     *, from_youtube: bool = False, retries: SoundCloudRetries | None = None,
     source_id: str | None = None, destination: Path | None = None, force: bool = False,
-) -> DownloadFailure | None:
+) -> Path | DownloadFailure:
     # Stage each attempt on the destination volume, including any cover art and partial streams.
     with TemporaryDirectory(prefix=".wax-download-", dir=output_dir) as temp:
         directory = Path(temp)
@@ -349,41 +371,57 @@ def _download_one(
         if path is None:
             return DownloadFailure("yt-dlp did not produce a completed audio file", local=True)
         try:
-            if force:
-                path.replace(destination or output_dir / path.name)
-            else:
-                CachedAudio(path).save(output_dir)
+            return _publish_audio(path, destination or output_dir / path.name, force=force)
         except OSError:
             return DownloadFailure("could not save the completed audio", local=True)
-    return None
+
+
+def _with_downloaded_id(track: DownloadTrack, path: Path) -> DownloadTrack:
+    match = AUDIO_ID.search(path.stem)
+    if not track.soundcloud_id and match and match[1].isdigit():
+        return replace(track, id=match[1])
+    return track
 
 
 def download_tracks(
     tracks: list[DownloadTrack], output_dir: Path, audio_format: str, *, youtube_fallback: bool = True,
     cached: dict[str, CachedAudio] | None = None, retries: SoundCloudRetries | None = None, force: bool = False,
+    ready: dict[str, tuple[DownloadTrack, Path]] | None = None,
 ) -> int:
     tracks = list({track.url: track for track in tracks}.values())
     if not tracks:
         return 0
     cached = cached or {}
+    if ready is None:
+        ready = {}
     output_dir.mkdir(parents=True, exist_ok=True)
     existing = existing_audio(output_dir, audio_format)
     pending = []
     already_present = 0
+    duplicates = 0
+    completed_ids: dict[str, Path] = {}
     for track in tracks:
         local_preview = output_dir / cached[track.url].path.name if track.url in cached else None
-        if local_preview is not None and local_preview.is_file():
+        if local_preview is not None and has_audio(local_preview):
             destination = local_preview
         else:
             if existing and not track.soundcloud_id:
-                track = _lookup_title(track, require_id=True)
+                track = lookup_track(track, require_id=True)
             destination = existing.get(track.soundcloud_id)
         if destination and not force:
-            already_present += 1
+            source_id = track.soundcloud_id
+            if source_id in completed_ids:
+                duplicates += 1
+                destination = completed_ids[source_id]
+            else:
+                already_present += 1
+                if source_id:
+                    completed_ids[source_id] = destination
+            ready[track.url] = track, destination
         else:
             pending.append((track, destination))
     if not pending:
-        print(f"{already_present} of {len(tracks)} tracks already present in {output_dir}.")
+        print(f"{already_present} of {len(tracks) - duplicates} tracks already present in {output_dir}.")
         return 0
     if any(track.url not in cached for track, _ in pending):
         require_ffmpeg()
@@ -394,19 +432,20 @@ def download_tracks(
     failed = 0
     youtube_count = 0
     reused_count = 0
-    completed_ids = set()
     with display:
         for index, (track, destination) in enumerate(pending, 1):
             display.start_track(index, track.title or track.url.split("?")[0])
+            if completed_ids and not track.soundcloud_id:
+                track = lookup_track(track, require_id=True)
             source_id = track.soundcloud_id
             if source_id in completed_ids:
-                already_present += 1
-                successful += 1
+                duplicates += 1
+                ready[track.url] = track, completed_ids[source_id]
                 display.finish_track(index, failed)
                 continue
             if audio := cached.get(track.url):
                 try:
-                    audio.save(output_dir, destination=destination, force=force)
+                    path = audio.save(output_dir, destination=destination, force=force)
                 except OSError:
                     console.print(f"  Could not save the cached audio for {display.title}.", style="yellow")
                     failed += 1
@@ -414,12 +453,15 @@ def download_tracks(
                     successful += 1
                     reused_count += 1
                     youtube_count += int(audio.from_youtube)
-                    if source_id:
-                        completed_ids.add(source_id)
+                    if not audio.from_youtube:
+                        track = _with_downloaded_id(track, path)
+                    ready[track.url] = track, path
+                    if track.soundcloud_id:
+                        completed_ids[track.soundcloud_id] = path
                 display.finish_track(index, failed)
                 continue
             try:
-                problem = retries.run(
+                outcome = retries.run(
                     lambda: _download_one(
                         track.url, output_dir, audio_format, display, retries=retries,
                         destination=destination, force=force,
@@ -428,46 +470,53 @@ def download_tracks(
             except RateLimited as exc:
                 raise RuntimeError(
                     f"SoundCloud kept rate-limiting this run after {MAX_RATE_RETRIES} retries. "
-                    f"{successful} of {len(tracks)} tracks finished in {output_dir}. Try again later."
+                    f"{successful} of {len(tracks) - duplicates} tracks finished in {output_dir}. Try again later."
                 ) from exc
-            if problem and youtube_fallback and not problem.local:
+            if isinstance(outcome, Path):
+                track = _with_downloaded_id(track, outcome)
+                source_id = track.soundcloud_id
+            if isinstance(outcome, DownloadFailure) and youtube_fallback and not outcome.local:
+                problem = outcome
                 console.print(f"  SoundCloud unavailable ({problem.reason}). Looking on YouTube…", style="yellow")
-                details = _lookup_title(replace(track, title=problem.title or track.title))
+                details = lookup_track(replace(track, title=problem.title or track.title))
                 source_id = details.soundcloud_id
                 try:
-                    match = youtube.find_match(details)
-                    if match:
+                    outcome = DownloadFailure(f"{problem.reason}. No reliable YouTube match")
+                    for match in islice(youtube.find_matches(details), youtube.MAX_VIDEO_ATTEMPTS):
                         display.start_track(index, f"YouTube · {match.title}")
                         youtube_id = parse_qs(urlsplit(match.url).query).get("v", [""])[0]
                         older_file = existing.get(youtube_id)
-                        if older_file and older_file.is_file() and not force:
+                        if older_file and has_audio(older_file) and not force:
                             already_present += 1
-                            problem = None
-                        else:
-                            problem = _download_one(
-                                match.url, output_dir, audio_format, display, from_youtube=True,
-                                source_id=source_id, destination=destination or older_file, force=force,
-                            )
-                            if problem is None:
-                                youtube_count += 1
-                    else:
-                        problem = DownloadFailure(f"{problem.reason}. No reliable YouTube match")
+                            outcome = older_file
+                            break
+                        outcome = _download_one(
+                            match.url, output_dir, audio_format, display, from_youtube=True,
+                            source_id=source_id, destination=destination or older_file, force=force,
+                        )
+                        if isinstance(outcome, Path):
+                            youtube_count += 1
+                            break
+                        if not outcome.video_unavailable:
+                            break
                 except RateLimited:
-                    problem = DownloadFailure("YouTube rate-limited requests. Try again later")
+                    outcome = DownloadFailure("YouTube rate-limited requests. Try again later")
                     youtube_fallback = False
                 except RuntimeError as exc:
-                    problem = DownloadFailure(f"{problem.reason}. {exc}")
-            if problem:
+                    outcome = DownloadFailure(f"{problem.reason}. {exc}")
+                track = details
+            if isinstance(outcome, DownloadFailure):
                 failed += 1
-                console.print(f"  Download failed for {display.title} ({problem.reason}).", style="yellow", soft_wrap=True)
+                console.print(f"  Download failed for {display.title} ({outcome.reason}).", style="yellow", soft_wrap=True)
             else:
                 successful += 1
+                ready[track.url] = track, outcome
                 if source_id:
-                    completed_ids.add(source_id)
+                    completed_ids[source_id] = outcome
             display.finish_track(index, failed)
     fallback_summary = f" {youtube_count} from YouTube." if youtube_count else ""
     cache_summary = f" {reused_count} reused from preview." if reused_count else ""
     existing_summary = f" {already_present} already present." if already_present else ""
-    print(f"{successful} of {len(tracks)} tracks ready in {output_dir}. {failed} failed."
+    print(f"{successful} of {len(tracks) - duplicates} tracks ready in {output_dir}. {failed} failed."
           f"{existing_summary}{fallback_summary}{cache_summary}")
     return int(failed > 0)

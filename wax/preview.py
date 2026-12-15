@@ -14,7 +14,8 @@ from .catalog import DownloadTrack
 from .rate_limit import RATE_LIMIT, WINDOW, DownloadBudget, RateLimited, SoundCloudRetries, duration, retry_delay
 from .soundcloud import (
     FINISHED_AUDIO_PREFIX, FULL_AUDIO_FORMAT, NO_INTERNAL_RETRIES, CachedAudio, DownloadFailure,
-    audio_failure_reason, download_command, download_failure, downloader_command, finished_audio_path, require_ffmpeg,
+    audio_failure_reason, download_command, download_failure, downloader_command, finished_audio_path,
+    has_audio, require_ffmpeg,
 )
 from .terminal import terminal_text
 
@@ -163,6 +164,23 @@ class TrackPreview:
                     return CachedAudio(path, from_youtube)
         return DownloadFailure("yt-dlp did not finish a preview file", local=True)
 
+    async def _youtube_preview(self, track: DownloadTrack, folder: Path, title: str, redraw):
+        seen = set()
+        audio = None
+        for command in youtube.search_commands(track):
+            for match in youtube.search_results(track, await _run(command, timeout=35)):
+                if match.url in seen:
+                    continue
+                seen.add(match.url)
+                self.status = f"Fetching YouTube track for preview · {title}"
+                redraw()
+                shutil.rmtree(folder)
+                folder.mkdir()
+                audio = await self._fetch(match.url, folder, from_youtube=True, source_id=track.soundcloud_id)
+                if isinstance(audio, CachedAudio) or not audio.video_unavailable or len(seen) == youtube.MAX_VIDEO_ATTEMPTS:
+                    return audio
+        return audio
+
     async def _prepare(self, track: DownloadTrack, title: str, redraw) -> CachedAudio | None:
         require_ffmpeg()
         self._reserve_soundcloud()
@@ -177,17 +195,11 @@ class TrackPreview:
                     self.status = f"Looking on YouTube · {title}"
                     redraw()
                     try:
-                        for command in youtube.search_commands(track):
-                            match = youtube.search_result(track, await _run(command, timeout=35))
-                            if match:
-                                self.status = f"Fetching YouTube track for preview · {title}"
-                                redraw()
-                                shutil.rmtree(folder)
-                                folder.mkdir()
-                                audio = await self._fetch(match.url, folder, from_youtube=True, source_id=track.soundcloud_id)
-                                if isinstance(audio, DownloadFailure):
-                                    audio = DownloadFailure(f"YouTube download failed ({audio.reason})")
-                                break
+                        fallback = await self._youtube_preview(track, folder, title, redraw)
+                        if isinstance(fallback, DownloadFailure):
+                            audio = DownloadFailure(f"YouTube download failed ({fallback.reason})")
+                        elif fallback is not None:
+                            audio = fallback
                         else:
                             audio = DownloadFailure(f"{audio.reason}. No reliable YouTube match")
                     except RateLimited:
@@ -213,7 +225,7 @@ class TrackPreview:
                 raise RuntimeError("Audio previews require ffplay on your PATH.")
             title = terminal_text(track.title or "Track")
             existing = self.existing.get(track.soundcloud_id)
-            if existing and existing.is_file():
+            if existing and has_audio(existing):
                 audio = CachedAudio(existing)
             else:
                 audio = self.cached.get(track.url) or await self._prepare(track, title, redraw)

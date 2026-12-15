@@ -6,6 +6,15 @@ from wax.cli import main
 
 
 class SearchTests(unittest.TestCase):
+    def test_edits_excludes_an_explicitly_different_artist_but_keeps_uncredited_edits(self):
+        titles = ["Lionel Richie - Hello (Club Edit)", "Adele - Hello (Club Edit)", "Hello - Club Edit"]
+        results = [{"id": i, "title": title, "permalink_url": f"https://soundcloud.com/artist/track-{i}"}
+                   for i, title in enumerate(titles, 1)]
+        catalog = Catalog(None)
+        with patch.object(catalog, "_request", return_value={"collection": results}):
+            _, tracks = catalog.edits("Adele - Hello", 5)
+        self.assertEqual([track.title for track in tracks], titles[1:])
+
     def test_search_preserves_result_order_and_fills_count_from_next_page(self):
         def result(track_id, likes):
             return {"id": track_id, "title": f"Track {track_id}", "likes_count": likes,
@@ -36,7 +45,7 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(main(["search", "artist", "track", "-n", "2", "-f", "wav"]), 0)
         catalog.return_value.search_tracks.assert_called_once_with("artist track", 2)
         self.assertEqual(picker.call_args.args[1], tracks)
-        self.assertEqual(download.call_args.args[0], [DownloadTrack(tracks[1].url, tracks[1].title, "Artist", 220, "1")])
+        self.assertEqual(download.call_args.args[0], [DownloadTrack(tracks[1].url, tracks[1].title, "Artist", 220, "1", "House")])
         self.assertEqual(download.call_args.args[2], "wav")
 
     def test_soundcloud_link_still_goes_directly_to_download(self):
